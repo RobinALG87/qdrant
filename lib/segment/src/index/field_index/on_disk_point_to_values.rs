@@ -8,7 +8,9 @@ use common::ext::ResultOptionExt;
 use common::generic_consts::Random;
 use common::mmap::{AdviceSetting, create_and_ensure_length, open_write_mmap};
 use common::types::PointOffsetType;
-use common::universal_io::{self, Populate, ReadOnly, ReadRange, UniversalRead, UniversalReadFs};
+use common::universal_io::{
+    self, Populate, ReadOnly, ReadRange, UniversalRead, UniversalReadFs, UserData,
+};
 use zerocopy::IntoBytes;
 
 use crate::common::operation_error::{OperationError, OperationResult};
@@ -247,11 +249,11 @@ where
     /// Batched counterpart of [`values_iter`](Self::values_iter).
     ///
     /// Non-existing points, or points without values will be skipped.
-    pub fn values_iter_batch(
+    pub fn values_iter_batch<U: UserData>(
         &self,
-        points: impl Iterator<Item = PointOffsetType>,
+        items: impl Iterator<Item = (U, PointOffsetType)>,
         hw_counter: ConditionedCounter,
-        mut callback: impl FnMut(PointOffsetType, ValuesIter<'_, T>),
+        mut callback: impl FnMut(U, ValuesIter<'_, T>),
     ) -> OperationResult<()> {
         let hw_cell = hw_counter.payload_index_io_read_counter();
 
@@ -260,8 +262,8 @@ where
         let file_len = self.store.len::<u8>()?;
 
         // Batch 1: Resolve each values' range and count
-        let mut value_reads = Vec::with_capacity(points.size_hint().0.min(10_000));
-        let range_reads = points.filter_map(|point_id| {
+        let mut value_reads = Vec::with_capacity(items.size_hint().0.min(10_000));
+        let range_reads = items.filter_map(|(user_data, point_id)| {
             if point_id >= points_count {
                 return None;
             }
@@ -271,10 +273,10 @@ where
             // Fetch 2 `MmapRange` entries per id, so we can get range start..end.
             // In case of being the last entry, we will do start..file_len
             let length = if point_id + 1 < points_count { 2 } else { 1 };
-            Some((point_id, ReadRange::new(byte_offset, length)))
+            Some((user_data, ReadRange::new(byte_offset, length)))
         });
         self.store
-            .read_batch::<Random, MmapRange, _>(range_reads, |point_id, ranges| {
+            .read_batch::<Random, MmapRange, _>(range_reads, |user_data, ranges| {
                 let MmapRange { start, count } = ranges[0];
 
                 // Use next point's start as end offset for this one.
@@ -286,7 +288,7 @@ where
                 hw_cell.incr_delta(MMAP_PTV_ACCESS_OVERHEAD + length as usize);
 
                 if count > 0 {
-                    value_reads.push((point_id, count as usize, ReadRange::new(start, length)));
+                    value_reads.push((user_data, count as usize, ReadRange::new(start, length)));
                 }
                 Ok(())
             })?;
@@ -294,10 +296,10 @@ where
         // Batch 2: Read and pass the values to the callback as `ValuesIter`s.
         let value_reads = value_reads
             .into_iter()
-            .map(|(point_id, count, range)| ((point_id, count), range));
+            .map(|(user_data, count, range)| ((user_data, count), range));
         self.store
-            .read_batch::<Random, u8, _>(value_reads, |(point_id, count), bytes| {
-                callback(point_id, ValuesIter::new(Cow::Borrowed(bytes), count));
+            .read_batch::<Random, u8, _>(value_reads, |(user_data, count), bytes| {
+                callback(user_data, ValuesIter::new(Cow::Borrowed(bytes), count));
                 Ok(())
             })?;
 
@@ -385,7 +387,7 @@ where
     ) -> OperationResult<()> {
         // TODO: Propagate counter upwards
         self.values_iter_batch(
-            0..self.len() as PointOffsetType,
+            (0..self.len() as PointOffsetType).map(|point_id| (point_id, point_id)),
             ConditionedCounter::never(),
             callback,
         )
