@@ -3,6 +3,7 @@ use std::cmp::max;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
+use common::bitvec::{BitVec, DeletedBitVec};
 use common::counter::conditioned_counter::ConditionedCounter;
 use common::ext::ResultOptionExt;
 use common::generic_consts::Random;
@@ -248,10 +249,13 @@ where
 
     /// Batched counterpart of [`values_iter`](Self::values_iter).
     ///
-    /// Non-existing points, or points without values will be skipped.
+    /// Calls `callback` exactly once per input item. Non-existing or deleted
+    /// points are reported with an empty values iterator, without reading the
+    /// storage.
     pub fn values_iter_batch<U: UserData>(
         &self,
         items: impl Iterator<Item = (U, PointOffsetType)>,
+        deleted: &DeletedBitVec,
         hw_counter: ConditionedCounter,
         mut callback: impl FnMut(U, ValuesIter<'_, T>),
     ) -> OperationResult<()> {
@@ -264,7 +268,8 @@ where
         // Batch 1: Resolve each values' range and count
         let mut value_reads = Vec::with_capacity(items.size_hint().0.min(10_000));
         let range_reads = items.filter_map(|(user_data, point_id)| {
-            if point_id >= points_count {
+            if point_id >= points_count || !deleted.is_active(point_id) {
+                callback(user_data, ValuesIter::empty());
                 return None;
             }
 
@@ -287,9 +292,11 @@ where
                 // plus the length of the values.
                 hw_cell.incr_delta(MMAP_PTV_ACCESS_OVERHEAD + length as usize);
 
-                if count > 0 {
-                    value_reads.push((user_data, count as usize, ReadRange::new(start, length)));
-                }
+                // Push even when `count` is zero (possible only when `deleted`
+                // doesn't cover value-less points, e.g. a blank filter): the
+                // exactly-once-per-item contract must hold regardless —
+                // `Partitioner`-based callers lose ids on a missed callback.
+                value_reads.push((user_data, count as usize, ReadRange::new(start, length)));
                 Ok(())
             })?;
 
@@ -383,13 +390,21 @@ where
     /// complete out of order. Points without values are not reported.
     pub fn for_all_points_values(
         &self,
-        callback: impl FnMut(PointOffsetType, ValuesIter<'_, T>),
+        mut callback: impl FnMut(PointOffsetType, ValuesIter<'_, T>),
     ) -> OperationResult<()> {
+        // Report deleted points too: a blank deleted bitvec, allocated once
+        // per call, is cheap compared to reading the whole storage.
+        let deleted = DeletedBitVec::new(BitVec::repeat(false, self.len()));
         // TODO: Propagate counter upwards
         self.values_iter_batch(
             (0..self.len() as PointOffsetType).map(|point_id| (point_id, point_id)),
+            &deleted,
             ConditionedCounter::never(),
-            callback,
+            |point_id, values| {
+                if values.count > 0 {
+                    callback(point_id, values);
+                }
+            },
         )
     }
 }
@@ -402,6 +417,15 @@ pub struct ValuesIter<'a, T: ?Sized> {
 }
 
 impl<'a, T: StoredValue + ?Sized + 'a> ValuesIter<'a, T> {
+    fn empty() -> Self {
+        Self {
+            bytes: Cow::Borrowed(&[]),
+            start: 0,
+            count: 0,
+            _type: std::marker::PhantomData,
+        }
+    }
+
     fn new(bytes: Cow<'a, [u8]>, count: usize) -> Self {
         Self {
             bytes,
@@ -523,6 +547,36 @@ mod tests {
                 .collect_vec();
             assert_eq!(&v, values);
         }
+
+        // `values_iter_batch` must call back exactly once per item: deleted
+        // (idx 0), value-less (idx 5), and out-of-range (idx 100) points are
+        // reported with an empty iterator — `Partitioner`-based
+        // `check_batched` impls lose ids on a missed callback.
+        let mut deleted = BitVec::repeat(false, values.len());
+        deleted.set(0, true);
+        let deleted = DeletedBitVec::new(deleted);
+        let mut reported = Vec::new();
+        point_to_values
+            .values_iter_batch(
+                (0..values.len() as PointOffsetType)
+                    .chain([100])
+                    .map(|id| (id, id)),
+                &deleted,
+                ConditionedCounter::never(),
+                |id, vals| reported.push((id, vals.map(Cow::into_owned).collect_vec())),
+            )
+            .unwrap();
+        reported.sort_unstable_by_key(|&(id, _)| id);
+
+        let mut expected = values
+            .iter()
+            .cloned()
+            .enumerate()
+            .map(|(id, vals)| (id as PointOffsetType, vals))
+            .collect_vec();
+        expected[0].1.clear(); // deleted points are reported empty
+        expected.push((100, vec![]));
+        assert_eq!(reported, expected);
     }
 
     #[test]
