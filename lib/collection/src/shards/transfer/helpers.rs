@@ -125,7 +125,19 @@ pub fn validate_transfer(
         )));
     }
 
-    if let Some(existing_transfer) = check_transfer_conflicts(transfer, current_transfers.iter()) {
+    // Exclude the transfer's own key from the conflict scan. An existing
+    // transfer identical by key is this same consensus entry being re-applied
+    // after a partial crash (Start registers the transfer record before it
+    // writes the destination replica state). All steps of `start_shard_transfer`
+    // are idempotent — `register_start_shard_transfer` is a set-insert and the
+    // replica-state write is absolute — so falling through re-runs the start and
+    // reconciles the partial state, instead of dismissing the re-apply as a
+    // self-conflict and permanently leaving this peer without the destination
+    // replica.
+    let other_transfers = current_transfers
+        .iter()
+        .filter(|t| t.key() != transfer.key());
+    if let Some(existing_transfer) = check_transfer_conflicts(transfer, other_transfers) {
         return Err(CollectionError::bad_request(format!(
             "Shard {} is already involved in transfer {} -> {}",
             transfer.shard_id, existing_transfer.from, existing_transfer.to,
