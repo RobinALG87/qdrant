@@ -117,11 +117,16 @@ impl Collection {
                 .unwrap_or(shard_transfer.shard_id);
 
             let shards_holder = self.shards_holder.read().await;
+            // Missing shards must yield `bad_request`, not `ServiceError`: a
+            // `ServiceError` from apply halts consensus cluster-wide, and these
+            // lookups run before any durable write (e.g. a committed Start can
+            // race a resharding-abort or shard-key-drop that removed the shard),
+            // so dismissing the entry is safe.
             let from_replica_set = shards_holder.get_shard(from_shard_id).ok_or_else(|| {
-                CollectionError::service_error(format!("Shard {from_shard_id} doesn't exist"))
+                CollectionError::bad_request(format!("Shard {from_shard_id} doesn't exist"))
             })?;
             let to_replica_set = shards_holder.get_shard(to_shard_id).ok_or_else(|| {
-                CollectionError::service_error(format!("Shard {to_shard_id} doesn't exist"))
+                CollectionError::bad_request(format!("Shard {to_shard_id} doesn't exist"))
             })?;
             let _was_not_transferred =
                 shards_holder.register_start_shard_transfer(shard_transfer.clone())?;

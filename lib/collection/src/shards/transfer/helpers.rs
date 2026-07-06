@@ -90,8 +90,13 @@ pub fn validate_transfer(
     current_transfers: &HashSet<ShardTransfer>,
     shards_key_mapping: &ShardKeyMapping,
 ) -> CollectionResult<()> {
+    // These validation errors must not be `ServiceError`: a `ServiceError` from
+    // apply halts consensus on every peer (the entry can never be applied),
+    // deterministically stalling the whole cluster. All of these checks run
+    // before any durable write, so a dismissable user error (`bad_request`) is
+    // the correct kind — nothing has been persisted that could diverge.
     let Some(source_replicas) = source_replicas else {
-        return Err(CollectionError::service_error(format!(
+        return Err(CollectionError::bad_request(format!(
             "Shard {} does not exist",
             transfer.shard_id,
         )));
@@ -146,7 +151,7 @@ pub fn validate_transfer(
 
     if transfer.method == Some(ShardTransferMethod::ReshardingStreamRecords) {
         let Some(destination_replicas) = destination_replicas else {
-            return Err(CollectionError::service_error(format!(
+            return Err(CollectionError::bad_request(format!(
                 "Destination shard {} does not exist",
                 transfer.shard_id,
             )));
@@ -188,7 +193,7 @@ pub fn validate_transfer(
         }
     } else if transfer.filter.is_some() {
         let Some(destination_replicas) = destination_replicas else {
-            return Err(CollectionError::service_error(format!(
+            return Err(CollectionError::bad_request(format!(
                 "Destination shard {} does not exist",
                 transfer.shard_id,
             )));
