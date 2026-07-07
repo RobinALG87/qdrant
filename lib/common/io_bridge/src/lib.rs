@@ -104,6 +104,7 @@ mod fs;
 mod pipeline;
 mod read;
 mod runtime;
+mod write;
 
 #[cfg(test)]
 mod tests;
@@ -113,3 +114,4 @@ pub use fs::BlobFs;
 pub use pipeline::BlobReadPipeline;
 pub use read::AsyncRead;
 pub use runtime::BridgeRuntime;
+pub use write::{AsyncAppend, AsyncWrite};
