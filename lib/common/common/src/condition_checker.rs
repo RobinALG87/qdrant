@@ -23,30 +23,20 @@ pub trait ConditionChecker {
     /// Rearranges ids in-place, separating those that satisfy the condition
     /// from those that don't.
     ///
-    /// [Select] controls whether the left side should contain the matching or
-    /// non-matching ids.
-    /// [Rest] controls whether the right side should be written.
     /// Returns the partition point (aka the length of the left side).
     ///
-    /// Example (condition - whether the id is even):
+    /// Input:  '❌❌✅❌❌❌✅❌✅❌✅✅❌'
+    /// Output: `✅✅✅✅✅❌❌❌❌❌❌❌❌`
+    ///                    ^ partition point
     ///
-    /// Input:             [10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 21, 23, 25]
+    /// [Select] controls whether the left side should contain the matching or
+    /// non-matching ids.
+    /// - [Select::Match]    - `✅✅✅✅✅❌❌❌❌❌❌❌❌`
+    /// - [Select::NonMatch] - `❌❌❌❌❌❌❌❌✅✅✅✅✅`
     ///
-    /// [Select::Match]    [10, 12, 14, 16, 18, 11, 13, 15, 17, 19, 21, 23, 25]
-    /// [Rest::Keep]       └──────────────────┘└──────────────────────────────┘
-    ///                     left: match         right: non-match
-    ///
-    /// [Select::NonMatch] [11, 13, 15, 17, 19, 21, 23, 25, 10, 12, 14, 16, 18]
-    /// [Rest::Keep]       └──────────────────────────────┘└──────────────────┘
-    ///                     left: non-match                 right: match
-    ///
-    /// [Select::Match]    [10, 12, 14, 16, 18, ??, ??, ??, ??, ??, ??, ??, ??]
-    /// [Rest::Drop]       └──────────────────┘└──────────────────────────────┘
-    ///                     left: match         right: unspecified
-    ///
-    /// [Select::NonMatch] [11, 13, 15, 17, 19, 21, 23, 25, ??, ??, ??, ??, ??]
-    /// [Rest::Drop]       └──────────────────────────────┘└──────────────────┘
-    ///                     left: non-match                 right: unspecified
+    /// [Rest] controls whether the right side should be written/preserved.
+    /// - [Rest::Keep] - `✅✅✅✅✅❌❌❌❌❌❌❌❌`
+    /// - [Rest::Drop] - `✅✅✅✅✅❔❔❔❔❔❔❔❔`
     fn check_batched<K: CheckItem>(
         &mut self,
         ids: &mut [K],
